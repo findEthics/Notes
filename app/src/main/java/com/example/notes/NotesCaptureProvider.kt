@@ -57,6 +57,27 @@ class NotesCaptureProvider : ContentProvider() {
         authorize()
         val result = Bundle().apply { putBoolean("ok", false) }
         DatabaseHelper(checkNotNull(context)).use { db ->
+            if (method == "list_tasks") {
+                val tasks = NotesSearch.tasks(db.getTaskSummaries().map { it.task },
+                    extras?.getBoolean("include_completed", false) ?: false)
+                result.putBoolean("ok", true)
+                result.putLongArray("ids", tasks.map { it.id }.toLongArray())
+                result.putStringArray("texts", tasks.map { it.text }.toTypedArray())
+                result.putBooleanArray("completed", tasks.map { it.completed }.toBooleanArray())
+                result.putStringArray("updated", tasks.map { it.updatedAt }.toTypedArray())
+                return result
+            }
+            if (method == "search_notes") {
+                val query = arg.orEmpty()
+                val tokens = NotesSearch.tokens(query)
+                val notes = if (tokens.isEmpty()) emptyList() else NotesSearch.search(db.getNotesForSearch(), query)
+                result.putBoolean("ok", true)
+                result.putLongArray("ids", notes.map { it.id }.toLongArray())
+                result.putStringArray("titles", notes.map(NotesSearch::title).toTypedArray())
+                result.putStringArray("excerpts", notes.map { NotesSearch.excerpt(it.content, tokens) }.toTypedArray())
+                result.putStringArray("timestamps", notes.map { it.timestamp }.toTypedArray())
+                return result
+            }
             if (method == "list_notes") {
                 val notes = db.getNotePreviews().filter { preview ->
                     arg.isNullOrBlank() || preview.title.ifBlank {

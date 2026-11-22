@@ -88,6 +88,16 @@ class DatabaseHelper(
         }
     }
 
+    // Search needs full bodies; the list UI's previews deliberately omit them.
+    fun getNotesForSearch(): List<Note> = readableDatabase.use { db ->
+        db.rawQuery("SELECT id, title, coalesce(content, ''), timestamp FROM notes", null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(Note(cursor.getLong(0), cursor.getString(1),
+                    cursor.getString(2), cursor.getString(3)))
+            }
+        }
+    }
+
     fun getNoteById(id: Long): Note? = readableDatabase.use { db ->
         db.query(
             TABLE_NOTES,

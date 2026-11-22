@@ -1,6 +1,13 @@
 What this repo does:
 `Notes/` is a single-activity Jetpack Compose / Material 3 Notes & To-dos app for E-Ink and hardware-keyboard devices such as the Unihertz Titan 2 Elite, with notes and tasks stored in SQLite schema v2. Grace Launcher uses signature-verified `NotesCaptureProvider` IPC for quick capture. Expected load: one local user on Android API 31+ doing interactive keyboard/touch editing while Grace Launcher may issue concurrent binder quick-capture calls.
 
+## Grace assistant read API — 2026-11-22 (debug cross-repo delivery)
+
+- Implemented authorized `list_tasks` (30 open + optional 10 done; bounded text) and `search_notes` (Unicode keyword ranking, top 3, bounded excerpts) without changing schema v2, existing provider calls, caller allow-list or UI. Version 1.1/2.
+- `NotesSearchTest`: six assertion failures RED, then GREEN; full JVM **33/33**, `lintDebug`, `assembleDebug`, `assembleDebugAndroidTest` PASS. Debug APK signer H (`f1849f41…`) verified with apksigner.
+- Stored timestamps are sortable SQLite `%Y-%m-%d %H:%M:%f`; ties use descending id. Old provider returns `ok=false` for unknown read calls with no text.
+- Continuation: Grace 1.2.15/23 source/tools/confirmed cards/history/slash capture implemented; 563/563 Grace JVM + lint/debug builds PASS. Notes code unchanged since the 33-test/build receipt. H certificate verified, fresh Notes debug install on **5590 only**; authorized list/search, slash captures and confirmed-card write smoke PASS (47.574s). E4B unchanged; two GRACE-TEST to-dos and one GRACE-TEST note retained. No clear/uninstall, memory Save taps, screenshots, release build, commits or pushes. Visual/German/Titan/release QA and live negative-auth/old-build/append UI cases remain unverified. Evidence: `/Users/susuresh/genie/grace-launcher/GraceLauncher/app/build/reports/notes-access-20261122/summary.md`.
+
 ## Must fix
 
 - [x] **1. `append_note` uses an unlocked read-modify-write across SQLite connections** (`app/src/main/java/com/example/notes/NotesCaptureProvider.kt:L88-L95`; `app/src/main/java/com/example/notes/DatabaseHelper.kt:L99-L129`)
