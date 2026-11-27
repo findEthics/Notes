@@ -91,7 +91,7 @@ fun noteChecklistEnter(value: EditorText, shift: Boolean = false): EditorText? {
     val end = value.text.indexOf('\n', start).let { if (it < 0) value.text.length else it }
     return if (value.text.substring(start + 2, end).isBlank())
         value.copy(text = value.text.removeRange(start, end), selection = TextRange(start))
-    else value.copy(text = value.text.replaceRange(caret, caret, "\n☐ "), selection = TextRange(caret + 3))
+    else value.copy(text = value.text.replaceRange(caret, caret, "\n\n☐ "), selection = TextRange(caret + 4))
 }
 
 fun insertNextLineCheckbox(value: EditorText): EditorText {

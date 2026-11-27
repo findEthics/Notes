@@ -55,16 +55,20 @@ class NoteEditorTest {
         assertFalse(tap().apply { cancel() }.finish(0f, 0f, 20))
     }
     @Test fun checklistEnterContinuesAtEnd() {
-        assertEquals(EditorText("Title\n☐ milk\n☐ ", TextRange(15)),
+        assertEquals(EditorText("Title\n☐ milk\n\n☐ ", TextRange(16)),
             noteChecklistEnter(EditorText("Title\n☐ milk", TextRange(12))))
     }
     @Test fun checklistEnterSplitsInMiddleAndPreservesFollowingLines() {
-        assertEquals(EditorText("Title\n☐ mi\n☐ lk\nnext", TextRange(13)),
+        assertEquals(EditorText("Title\n☐ mi\n\n☐ lk\nnext", TextRange(14)),
             noteChecklistEnter(EditorText("Title\n☐ milk\nnext", TextRange(10))))
     }
     @Test fun checkedContinuationIsUnchecked() {
-        assertEquals(EditorText("☑ done\n☐ ", TextRange(9)),
+        assertEquals(EditorText("☑ done\n\n☐ ", TextRange(10)),
             noteChecklistEnter(EditorText("☑ done", TextRange(6))))
+    }
+    @Test fun checklistEnterAddsBlankLineEvenWithBlankLineBelow() {
+        assertEquals(EditorText("☐ task\n\n☐ \n\nnext", TextRange(10)),
+            noteChecklistEnter(EditorText("☐ task\n\nnext", TextRange(6))))
     }
     @Test fun markerOnlyEnterEndsListWithoutNewline() {
         for (marker in listOf("☐ ", "☑ ", "☐   \t")) {

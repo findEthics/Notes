@@ -405,13 +405,13 @@ class TaskEditorRegressionTest {
             launchTask().use { scenario ->
                 loaded()
                 compose.onNodeWithTag("settings").performClick()
-                compose.onNodeWithTag("font-MONOSPACE").performClick().assertIsSelected()
+                compose.onNodeWithTag("font-MONOSPACE").performScrollTo().performClick().assertIsSelected()
                 assertEquals(FontChoice.MONOSPACE, FontSettings(context).use { it.choice })
                 compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
                 scenario.recreate(); loaded()
                 compose.onNodeWithTag("settings").performClick()
-                compose.onNodeWithTag("font-MONOSPACE").assertIsSelected()
-                compose.onNodeWithTag("font-JETBRAINS_MONO_BOLD").performClick().assertIsSelected()
+                compose.onNodeWithTag("font-MONOSPACE").performScrollTo().assertIsSelected()
+                compose.onNodeWithTag("font-JETBRAINS_MONO_BOLD").performScrollTo().performClick().assertIsSelected()
                 compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
             }
         } finally { FontSettings(context).use { it.select(previous) } }

@@ -67,35 +67,47 @@ class FoundationDatabaseTest {
         }
     }
 
-    @Test
-    fun seededUpgradePreservesExactNotesSchemaNullsTimestampsIdsAndSequence() {
+    private fun seedV2() {
         seedV1()
-        val before = notes()
-        val schema = raw().use { db -> db.rawQuery(
-            "SELECT sql FROM sqlite_master WHERE name='notes'", null).use {
-            it.moveToFirst(); it.getString(0)
-        } }
-        helper.writableDatabase.use { db ->
-            assertEquals(2, db.version)
-            db.rawQuery("PRAGMA foreign_keys", null).use { it.moveToFirst(); assertEquals(1, it.getInt(0)) }
-            db.rawQuery("SELECT sql FROM sqlite_master WHERE name='notes'", null).use {
-                it.moveToFirst(); assertEquals(schema, it.getString(0))
-            }
+        context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL("CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, " +
+                "completed INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)")
+            db.execSQL("INSERT INTO tasks(text, updated_at) VALUES('old task', '2001-01-01 00:00:00')")
+            db.execSQL("CREATE TABLE subtasks(marker TEXT)")
+            db.version = 2
         }
-        assertEquals(before, notes())
-        assertEquals(3, helper.getNotePreviews().size)
-        assertEquals("", helper.getNotePreviews().single { it.id == 7L }.content)
-        assertEquals("", helper.getNoteById(7L)!!.content) // null stays null in storage
-        assertEquals("Preview", helper.getNotePreviews().single { it.id == 42L }.content)
-        assertEquals(before[1][2], helper.getNoteById(42L)!!.content)
-        assertEquals("", helper.getNotePreviews().single { it.id == 108L }.content)
-        assertEquals(258L, helper.insertNote("next", "body"))
-        assertNotNull(helper.insertTask("task after upgrade"))
+    }
+
+    private fun assertWipedV3() {
+        helper.writableDatabase.use { db ->
+            assertEquals(3, db.version)
+            db.rawQuery("PRAGMA foreign_keys", null).use { it.moveToFirst(); assertEquals(1, it.getInt(0)) }
+        }
+        raw().use { db ->
+            for (table in listOf("notes", "tasks")) {
+                db.rawQuery("SELECT count(*) FROM $table", null).use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
+                db.rawQuery("SELECT sync_id, updated_ms, dirty FROM $table", null).close() // columns exist
+            }
+            db.rawQuery("SELECT sync_id, kind, deleted_ms FROM sync_tombstones", null).close()
+            db.rawQuery("SELECT name FROM sqlite_master WHERE name='subtasks'", null).use { assertFalse(it.moveToFirst()) }
+        }
+        assertTrue(helper.getNotePreviews().isEmpty())
+        assertTrue(helper.getTaskSummaries().isEmpty())
+        assertEquals(1L, helper.insertNote("next", "body")) // AUTOINCREMENT restarts after the wipe
     }
 
     @Test
-    fun freshV2AndExistingNoteCrudRemainCompatible() {
-        helper.readableDatabase.use { assertEquals(2, it.version) }
+    fun upgradeFromV1WipesToEmptyV3() { seedV1(); assertWipedV3() }
+
+    @Test
+    fun upgradeFromV2WipesToEmptyV3() { seedV2(); assertWipedV3() }
+
+    @Test
+    fun upgradeFromV1WithConflictingTasksTableStillSucceeds() { seedV1(conflictingTasks = true); assertWipedV3() }
+
+    @Test
+    fun freshV3AndExistingNoteCrudRemainCompatible() {
+        helper.readableDatabase.use { assertEquals(3, it.version) }
         val id = helper.insertNote("title", "first\nsecond")
         assertEquals(1L, id)
         assertEquals("first", helper.getNotePreviews().single().content)
@@ -117,22 +129,13 @@ class FoundationDatabaseTest {
     }
 
     @Test
-    fun unsupportedOneToThreeRejectsBeforeAnySql() {
-        seedV1()
-        val before = snapshot()
-        assertThrows(SQLiteException::class.java) { unsupported(3).use { it.writableDatabase } }
-        assertEquals(before, snapshot())
-    }
-
-    @Test
-    fun unsupportedTwoToThreePreservesNotesTasksAndVersion() {
+    fun unsupportedFutureUpgradeRejectsAndPreservesV3Data() {
         helper.insertNote("keep", "body")
         val task = helper.insertTask("keep task")!!
         val before = snapshot()
-        val taskBefore = helper.getTaskById(task)
-        assertThrows(SQLiteException::class.java) { unsupported(3).use { it.writableDatabase } }
+        assertThrows(SQLiteException::class.java) { unsupported(4).use { it.writableDatabase } }
         assertEquals(before, snapshot())
-        assertEquals(taskBefore, helper.getTaskById(task))
+        assertNotNull(helper.getTaskById(task))
     }
 
     @Test
@@ -140,7 +143,7 @@ class FoundationDatabaseTest {
         seedV1()
         val before = snapshot()
         raw().use { db ->
-            for ((old, new) in listOf(0 to 2, 2 to 2, 2 to 1, 3 to 2, 1 to 3, 2 to 3)) {
+            for ((old, new) in listOf(0 to 3, 3 to 3, 3 to 2, 4 to 3, 1 to 2, 2 to 4)) {
                 assertThrows(SQLiteException::class.java) { helper.onUpgrade(db, old, new) }
             }
         }
@@ -148,11 +151,141 @@ class FoundationDatabaseTest {
     }
 
     @Test
-    fun failedMigrationPreservesSchemaAndVersion() {
-        seedV1(conflictingTasks = true)
-        val before = snapshot()
-        assertThrows(SQLiteException::class.java) { helper.writableDatabase }
-        assertEquals(before, snapshot()) // No partial tasks table, sequence or version bump.
+    fun downgradeIsRejected() {
+        helper.insertNote("keep", "body")
+        helper.close()
+        assertThrows(SQLiteException::class.java) {
+            object : SQLiteOpenHelper(context, name, null, 2) {
+                override fun onCreate(db: SQLiteDatabase) {}
+                override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {}
+            }.use { it.writableDatabase }
+        }
+    }
+
+    // ---- sync helpers ----
+
+    private fun rowSync(table: String, id: Long): Triple<String, Long, Int> = raw().use { db ->
+        db.rawQuery("SELECT sync_id, updated_ms, dirty FROM $table WHERE id=$id", null).use {
+            it.moveToFirst(); Triple(it.getString(0), it.getLong(1), it.getInt(2))
+        }
+    }
+
+    private fun syncItem(id: String, ms: Long, kind: String = "note", deleted: Boolean = false, text: String = "remote") =
+        com.example.notes.sync.SyncItem(id, kind, if (kind == "note") text else "", if (kind == "note") "body" else "",
+            if (kind == "task") text else "", false, ms, deleted)
+
+    @Test
+    fun insertSetsSyncIdentityAndDirty() {
+        val id = helper.insertNote("t", "c")
+        val (syncId, ms, dirty) = rowSync("notes", id)
+        assertEquals(36, syncId.length); assertTrue(ms > 0); assertEquals(1, dirty)
+        val other = rowSync("notes", helper.insertNote("t2", "c"))
+        assertNotEquals(syncId, other.first)
+        assertEquals(setOf(syncId, other.first), helper.dirtyRows().map { it.id }.toSet())
+    }
+
+    @Test
+    fun updatesBumpUpdatedMsAndRedirty() {
+        val note = helper.insertNote("t", "c")
+        val task = helper.insertTask("x")!!
+        for (kind in listOf("notes" to note, "tasks" to task)) {
+            val (syncId, ms, _) = rowSync(kind.first, kind.second)
+            helper.markClean(syncId, ms)
+            assertEquals(0, rowSync(kind.first, kind.second).third)
+        }
+        helper.updateNote(note, "t2", "c2")
+        helper.setTaskCompleted(task, true)
+        for (kind in listOf("notes" to note, "tasks" to task)) {
+            assertEquals(1, rowSync(kind.first, kind.second).third)
+        }
+        val before = rowSync("notes", note).second
+        helper.appendNote(note, "more")
+        assertTrue(rowSync("notes", note).second > before)
+        val ms = rowSync("tasks", task).second
+        helper.updateTask(task, "y"); assertTrue(rowSync("tasks", task).second > ms)
+        val draft = helper.saveTaskDraft(TaskDraft(task, "z", false)); assertEquals(task, draft.id)
+        assertEquals(1, rowSync("tasks", task).third)
+    }
+
+    @Test
+    fun deleteWritesTombstonesAndMarkCleanIgnoresStaleVersion() {
+        val note = helper.insertNote("t", "c")
+        val task = helper.insertTask("x")!!
+        val noteSync = rowSync("notes", note).first
+        val taskSync = rowSync("tasks", task).first
+        helper.deleteNotes(listOf(note)); helper.deleteTask(task)
+        assertEquals(mapOf(noteSync to "note", taskSync to "task"), helper.tombstones().associate { it.id to it.kind })
+        assertTrue(helper.tombstones().all { it.deleted })
+        val t = helper.tombstones().first()
+        helper.clearTombstone(t.id, t.updatedMs - 1) // stale: stays
+        assertEquals(2, helper.tombstones().size)
+        helper.clearTombstone(t.id, t.updatedMs)
+        assertEquals(1, helper.tombstones().size)
+
+        val n2 = helper.insertNote("a", "b")
+        val (s2, sent, _) = rowSync("notes", n2)
+        helper.updateNote(n2, "a2", "b") // edited "during sync"
+        helper.markClean(s2, sent)
+        assertEquals(1, rowSync("notes", n2).third)
+    }
+
+    @Test
+    fun blankNotesAreNeverPushed() {
+        helper.insertNote("", "")
+        helper.insertNote("  ", "\n ")
+        val real = helper.insertNote("", "body only")
+        assertEquals(listOf(rowSync("notes", real).first), helper.dirtyRows().map { it.id })
+    }
+
+    @Test
+    fun applyRemoteInsertUpdateDeleteAndIgnoreOlder() {
+        val sid = "11111111-1111-1111-1111-111111111111"
+        helper.applyRemote(syncItem(sid, 1000))
+        val note = helper.getNotePreviews().single()
+        assertEquals("remote", note.title)
+        assertEquals(com.example.notes.sync.formatLocalTimestamp(1000), note.timestamp)
+        val id = note.id
+        assertEquals(0, rowSync("notes", id).third)
+        assertEquals(1000L, rowSync("notes", id).second)
+
+        helper.applyRemote(syncItem(sid, 999, text = "older")) // ignored
+        assertEquals("remote", helper.getNoteById(id)!!.title)
+        helper.applyRemote(syncItem(sid, 1000, text = "equal")) // ignored
+        assertEquals("remote", helper.getNoteById(id)!!.title)
+        helper.applyRemote(syncItem(sid, 2000, text = "newer"))
+        assertEquals("newer", helper.getNoteById(id)!!.title)
+        assertEquals(2000L, rowSync("notes", id).second)
+
+        helper.applyRemote(syncItem(sid, 3000, deleted = true))
+        assertNull(helper.getNoteById(id))
+        assertTrue(helper.tombstones().isEmpty()) // remote deletes leave no tombstone
+
+        helper.applyRemote(syncItem(sid, 3000, deleted = true)) // tombstone from server for unknown row: skipped
+        assertTrue(helper.getNotePreviews().isEmpty())
+    }
+
+    @Test
+    fun tombstoneBlocksOlderRemoteButNotNewer() {
+        val note = helper.insertNote("t", "c")
+        val sid = rowSync("notes", note).first
+        helper.deleteNotes(listOf(note))
+        val deletedMs = helper.tombstones().single().updatedMs
+        helper.applyRemote(syncItem(sid, deletedMs))
+        assertTrue(helper.getNotePreviews().isEmpty())
+        helper.applyRemote(syncItem(sid, deletedMs + 1))
+        assertEquals(1, helper.getNotePreviews().size)
+        assertTrue(helper.tombstones().isEmpty())
+    }
+
+    @Test
+    fun applyRemoteTasksAndBlankTaskIsSkipped() {
+        val sid = "22222222-2222-2222-2222-222222222222"
+        helper.applyRemote(syncItem(sid, 10, kind = "task", text = "do it"))
+        assertEquals("do it", helper.getTaskSummaries().single().task.text)
+        helper.applyRemote(listOf(syncItem("33333333-3333-3333-3333-333333333333", 10, kind = "task", text = " ")))
+        assertEquals(1, helper.getTaskSummaries().size)
+        helper.markAllDirty()
+        assertEquals(1, helper.dirtyRows().size)
     }
 
     @Test

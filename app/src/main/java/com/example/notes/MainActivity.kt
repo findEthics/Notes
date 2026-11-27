@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import com.example.notes.sync.SyncWorker
 import com.example.notes.ui.*
 import java.util.concurrent.Executors
 import androidx.navigation.NavHostController
@@ -58,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private var notes by mutableStateOf(emptyList<Note>())
     private var tasks by mutableStateOf(emptyList<TaskSummary>())
     private var loading by mutableStateOf(true)
+    private var hasLoaded by mutableStateOf(false)
     private var busy by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
     private var section by mutableStateOf(Section.NOTES)
@@ -93,6 +95,7 @@ class MainActivity : ComponentActivity() {
         // Restored navigation owns the destination; never replay the Activity's original launch intent.
         pendingCaptures = savedInstanceState?.getParcelableArrayList<Bundle>("captures")?.mapNotNull(QuickCapture::restore)
             ?: if (savedInstanceState == null) listOfNotNull(initialCapture) else emptyList()
+        SyncWorker.ensureHourly(this)
         creation = ViewModelProvider(this)[NoteCreation::class.java]
         creation.result.observe(this) { result ->
             if (resumed && result != null) {
@@ -324,7 +327,7 @@ class MainActivity : ComponentActivity() {
                              bottom = padding.calculateBottomPadding() + if (inlineTask != null) 8.dp
                                  else if (displayedSection == Section.TASKS && checkedTaskIds.isNotEmpty()) 156.dp else 88.dp)) {
                         error?.let { message -> item { ErrorNotice(message) { load() } } }
-                        if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth().testTag("loading")) }
+                        if (loading && !hasLoaded) item { LinearProgressIndicator(Modifier.fillMaxWidth().testTag("loading")) }
                         if (displayedSection == Section.NOTES) {
                             if (!loading && visibleNotes.isEmpty()) item { Text("No notes yet · Alt+N or + to create", Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             items(visibleNotes, key = { "note-${it.id}" }) { note ->
@@ -415,6 +418,7 @@ class MainActivity : ComponentActivity() {
             cancelSelection()
         }
     }
+    override fun onStart() { super.onStart(); SyncWorker.syncNow(this) }
     override fun onResume() {
         super.onResume(); resumed = true
         creation.consume()?.onSuccess { openNote(it) }?.onFailure { error = getString(R.string.write_failed) }
@@ -493,6 +497,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (!isDestroyed && !isFinishing && resumed && token == generation) {
                     loading = false
+                    hasLoaded = true
                     result.onSuccess { (n, t) ->
                         notes = n; tasks = t; error = null
                         // A real stop may have committed after state capture; restore only surviving rows.
@@ -556,6 +561,7 @@ class MainActivity : ComponentActivity() {
             else tasks = tasks.filterNot { it.task.id in pending.ids }
             generation++
             loading = false
+            hasLoaded = true
         }.onFailure { error = getString(R.string.write_failed) }
         pendingDelete = null; snackbar.currentSnackbarData?.dismiss()
         return result.isSuccess
@@ -620,13 +626,14 @@ class MainActivity : ComponentActivity() {
         if (!editor.saveForLeave()) return false
         if (currentEditor === editor) currentEditor = null
         inlineTask = null; editor.dispose(); focusRevision++; load()
+        SyncWorker.syncNow(this)
         return true
     }
 
     internal fun closeEditor() {
         if (pendingCaptures.isNotEmpty()) openCapture()
         else if (inlineTask != null) closeInlineTask()
-        else if (currentEditor?.saveForLeave() != false) navController.popBackStack()
+        else if (currentEditor?.saveForLeave() != false) { navController.popBackStack(); SyncWorker.syncNow(this) }
     }
 
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {

@@ -109,7 +109,7 @@ class NotePersistenceRegressionTest {
     }
 
     @Test
-    fun unsupportedUpgradeRefusesToOpenAndPreservesVersionOneNote() {
+    fun unsupportedFutureUpgradeRefusesToOpenAndPreservesV3Note() {
         val name = "$prefix-upgrade.db"
         fun fixture(version: Int) = object : SQLiteOpenHelper(context, name, null, version) {
             override fun onCreate(db: SQLiteDatabase) = helper.onCreate(db)
@@ -117,17 +117,17 @@ class NotePersistenceRegressionTest {
                 helper.onUpgrade(db, oldVersion, newVersion)
         }
         try {
-            fixture(1).use {
+            fixture(3).use {
                 it.writableDatabase.execSQL(
-                    "INSERT INTO notes(id, title, content, timestamp) VALUES(7, ?, ?, ?)",
+                    "INSERT INTO notes(id, title, content, timestamp, sync_id, updated_ms) VALUES(7, ?, ?, ?, 'sid', 1)",
                     arrayOf(prefix, "Keep this note", "2026-01-01 00:00:00")
                 )
             }
             assertThrows(SQLiteException::class.java) {
-                fixture(3).use { it.writableDatabase }
+                fixture(4).use { it.writableDatabase }
             }
-            fixture(1).use {
-                assertEquals(1, it.readableDatabase.version)
+            fixture(3).use {
+                assertEquals(3, it.readableDatabase.version)
                 it.readableDatabase.rawQuery("SELECT id, title, content FROM notes", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals(7L, cursor.getLong(0))

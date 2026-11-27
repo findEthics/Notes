@@ -30,6 +30,14 @@ import androidx.compose.ui.unit.dp
 import com.example.notes.FontChoice
 import com.example.notes.FontSettings
 import com.example.notes.R
+import com.example.notes.DatabaseHelper
+import com.example.notes.sync.SyncPrefs
+import com.example.notes.sync.SyncWorker
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import android.content.SharedPreferences
+import android.text.format.DateFormat
+import java.util.Date
 
 enum class Section { NOTES, TASKS }
 
@@ -64,8 +72,13 @@ fun BottomSectionPanel(section: Section, onSection: (Section) -> Unit) {
 @Composable
 fun FontSettingsDialog(settings: FontSettings, onDismiss: () -> Unit) {
     var shortcutsOpen by remember { mutableStateOf(false) }
+    var syncOpen by remember { mutableStateOf(false) }
     if (shortcutsOpen) {
         KeyboardShortcutsDialog { shortcutsOpen = false }
+        return
+    }
+    if (syncOpen) {
+        CloudSyncDialog { syncOpen = false }
         return
     }
     AlertDialog(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -75,6 +88,10 @@ fun FontSettingsDialog(settings: FontSettings, onDismiss: () -> Unit) {
                 TextButton(onClick = { shortcutsOpen = true },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRing().testTag("keyboard-shortcuts")) {
                     Text("Keyboard shortcuts")
+                }
+                TextButton(onClick = { syncOpen = true },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRing().testTag("cloud-sync")) {
+                    Text("Cloud sync")
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRing()
                     .testTag("show-checkbox-toggle")
@@ -99,6 +116,63 @@ fun FontSettingsDialog(settings: FontSettings, onDismiss: () -> Unit) {
         }, confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp).focusRing()) {
             Text(stringResource(R.string.done))
         } })
+}
+
+@Composable
+fun CloudSyncDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { SyncPrefs(context) }
+    var url by remember { mutableStateOf(prefs.url) }
+    var token by remember { mutableStateOf(prefs.token) }
+    var hourly by remember { mutableStateOf(prefs.hourly) }
+    var status by remember { mutableStateOf(syncStatus(context, prefs)) }
+    DisposableEffect(prefs) {
+        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> status = syncStatus(context, prefs) }
+        prefs.listen(l); onDispose { prefs.unlisten(l) }
+    }
+    // A changed server resets the cursor and re-pushes everything; the DB write stays off the UI thread.
+    fun apply(thenSync: Boolean) {
+        val changed = prefs.setServer(url, token)
+        prefs.hourly = hourly
+        val app = context.applicationContext
+        Thread {
+            if (changed) DatabaseHelper(app).use { it.markAllDirty() }
+            SyncWorker.ensureHourly(app)
+            if (thenSync) SyncWorker.syncNow(app)
+        }.start()
+    }
+    AlertDialog(onDismissRequest = { apply(false); onDismiss() }, modifier = Modifier.testTag("cloud-sync-dialog"),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.extraLarge, title = { Text("Cloud sync") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth().testTag("sync-url"),
+                    label = { Text("Server URL") }, singleLine = true)
+                OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth().testTag("sync-token"),
+                    label = { Text("Token") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRing().testTag("sync-hourly")
+                    .toggleable(hourly, role = Role.Switch, onValueChange = { hourly = it }).padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hourly sync", Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.labelLarge)
+                    Switch(checked = hourly, onCheckedChange = null)
+                }
+                TextButton(onClick = { apply(true) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRing().testTag("sync-now")) {
+                    Text("Sync now")
+                }
+                Text(status, Modifier.testTag("sync-status"), style = MaterialTheme.typography.bodyMedium)
+            }
+        }, confirmButton = {
+            TextButton(onClick = { apply(false); onDismiss() },
+                modifier = Modifier.heightIn(min = 48.dp).focusRing().testTag("sync-done")) { Text(stringResource(R.string.done)) }
+        })
+}
+
+private fun syncStatus(context: android.content.Context, prefs: SyncPrefs): String = when {
+    prefs.lastError.isNotEmpty() -> "Error: ${prefs.lastError}"
+    prefs.lastSuccessMs > 0 -> "Last synced " + DateFormat.getMediumDateFormat(context).format(Date(prefs.lastSuccessMs)) +
+        " " + DateFormat.getTimeFormat(context).format(Date(prefs.lastSuccessMs))
+    else -> "Not synced yet"
 }
 
 @Composable

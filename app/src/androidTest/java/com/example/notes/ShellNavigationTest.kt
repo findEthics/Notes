@@ -119,7 +119,7 @@ class ShellNavigationTest {
         try {
             ActivityScenario.launch(MainActivity::class.java).use {
                 compose.onNodeWithTag("settings").performClick()
-                compose.onNodeWithTag("font-JETBRAINS_MONO_SEMIBOLD").performClick().assertIsSelected()
+                compose.onNodeWithTag("font-JETBRAINS_MONO_SEMIBOLD").performScrollTo().performClick().assertIsSelected()
                 compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
                 compose.onNodeWithTag("section-TASKS").performClick()
                 val monitor = navigationMonitor(TaskScreen::class.java.name)
@@ -127,13 +127,13 @@ class ShellNavigationTest {
                 val editor = monitor.await()
                 assertNotNull(editor)
                 compose.onNodeWithTag("settings").performClick()
-                compose.onNodeWithTag("font-JETBRAINS_MONO_SEMIBOLD").assertIsSelected()
-                compose.onNodeWithTag("font-SYSTEM_DEFAULT").performClick()
+                compose.onNodeWithTag("font-JETBRAINS_MONO_SEMIBOLD").performScrollTo().assertIsSelected()
+                compose.onNodeWithTag("font-SYSTEM_DEFAULT").performScrollTo().performClick()
                 compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
                 instrumentation.runOnMainSync { editor!!.closeEditor() }
                 instrumentation.waitForIdleSync()
                 compose.onNodeWithTag("settings").performClick()
-                compose.onNodeWithTag("font-SYSTEM_DEFAULT").assertIsSelected()
+                compose.onNodeWithTag("font-SYSTEM_DEFAULT").performScrollTo().assertIsSelected()
                 monitor.close()
             }
         } finally { FontSettings(context).use { it.select(old) } }
